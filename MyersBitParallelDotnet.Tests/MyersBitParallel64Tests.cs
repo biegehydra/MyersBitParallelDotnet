@@ -221,6 +221,14 @@ public sealed class MyersBitParallel64Tests
     }
 
     [TestMethod]
+    public void BuildDigitCharMask_FunctionsAsBuildCharMaskForOnlyDigits()
+    {
+        Assert.AreEqual(Engine.BuildCharMask("32"), Engine.BuildDigitCharMask("ASD3ALJ2AA"));
+        Assert.AreEqual(Engine.BuildCharMask("23"), Engine.BuildDigitCharMask("ASD3ALJ2AA"));
+        Assert.AreEqual(Engine.BuildCharMask("2"), Engine.BuildDigitCharMask("ASDALJ2AA"));
+    }
+
+    [TestMethod]
     public void BuildCharMask_Empty_String_Returns_Zero()
     {
         Assert.AreEqual(0UL, Engine.BuildCharMask(""));

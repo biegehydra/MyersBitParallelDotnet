@@ -135,6 +135,42 @@ public sealed class MyersBitParallel64
     }
 
     /// <summary>
+    /// Build the 64-bit character occurrence mask from only the digit characters in
+    /// <paramref name="s"/> using this engine's mapper. Separate from BuildCharMask
+    /// so you can generate the digit only char mask without allocating a new string
+    /// with only digits
+    /// </summary>
+    public ulong BuildDigitCharMask(string s)
+    {
+        if (s is null) throw new ArgumentNullException(nameof(s));
+        int n = s.Length;
+        if (n == 0)
+        {
+            return 0UL;
+        }
+
+        ulong mask = 0UL;
+
+        ref byte mapRef = ref ArrayHelpers.GetArrayDataReference(_map);
+        ref char sRef = ref MemoryMarshal.GetReference(s.AsSpan());
+
+        for (int i = 0; i < n; i++)
+        {
+            char c = Unsafe.Add(ref sRef, i);
+
+            if ((uint)(c - '0') > 9)
+            {
+                continue;
+            }
+
+            byte idx = Unsafe.Add(ref mapRef, (byte)c);
+            mask |= 1UL << (idx & 63);
+        }
+
+        return mask;
+    }
+
+    /// <summary>
     /// Compute the Levenshtein distance between <paramref name="a"/> and
     /// <paramref name="b"/>, preparing and disposing a transient pattern
     /// for <paramref name="a"/>. Returns <see cref="int.MaxValue"/> when
