@@ -4,11 +4,9 @@ using MyersBitParallel;
 namespace MyersBitParallelDotnet.Benchmarks;
 
 /// <summary>
-/// Compares the unbounded <c>Distance</c> overload (no per-iteration prune
-/// branch, no candidate char-mask prepass) against the bounded overload
-/// invoked with <c>maxDist == int.MaxValue</c> and
-/// <c>requiredCharMask == 0UL</c>. Isolates the cost of the bounded path's
-/// extra checks when the caller has no use for them.
+/// Compares the exact <c>Distance</c> overload with explicitly passing
+/// <c>maxDist == int.MaxValue</c> and <c>requiredCharMask == 0UL</c>.
+/// Both call the unbounded kernel.
 /// </summary>
 /// <remarks>
 /// Patterns are prepared once in <see cref="Setup"/> so the timed region

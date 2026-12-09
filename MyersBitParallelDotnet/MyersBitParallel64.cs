@@ -185,16 +185,52 @@ public sealed class MyersBitParallel64
     /// <summary>
     /// Compute the exact Levenshtein distance between <paramref name="a"/>
     /// and <paramref name="b"/>, preparing and disposing a transient
-    /// pattern for <paramref name="a"/>. Unlike the
-    /// <see cref="Distance(string, string, int, ulong)"/> overload, this
-    /// path runs the unbounded kernel: no per-iteration prune branch and
-    /// no candidate char-mask prepass, so it is the fastest option when
-    /// callers do not need maxDist or required-character filtering.
+    /// pattern for <paramref name="a"/> and running the unbounded kernel.
     /// </summary>
     public int Distance(string a, string b)
     {
         using MyersPattern64 pat = Prepare(a);
         return Distance(in pat, b);
+    }
+
+    /// <summary>
+    /// Compute exact distance for a single pair, trimming equal mapped symbols from both
+    /// ends before preparing the pattern. Useful when the inputs often share a spelling.
+    /// </summary>
+    public int DistanceWithCommonAffixes(string pattern, string candidate)
+    {
+        int m = pattern.Length;
+        if (m > MaxPatternLength)
+            throw new ArgumentException($"Pattern length {m} exceeds the {MaxPatternLength}-symbol limit of {nameof(MyersBitParallel64)}.", nameof(pattern));
+        int n = candidate.Length;
+        int start = 0;
+        ref byte map = ref ArrayHelpers.GetArrayDataReference(_map);
+        while (start < m && start < n &&
+               Unsafe.Add(ref map, (byte)pattern[start]) == Unsafe.Add(ref map, (byte)candidate[start]))
+            start++;
+        while (m > start && n > start &&
+               Unsafe.Add(ref map, (byte)pattern[m - 1]) == Unsafe.Add(ref map, (byte)candidate[n - 1]))
+        {
+            m--;
+            n--;
+        }
+        m -= start;
+        n -= start;
+        if (m == 0 || n == 0) return m + n;
+        if (m == 1 && n == 1) return 1;
+        return DistanceOfUnmatchedMiddle(pattern.AsSpan(start, m), candidate.AsSpan(start, n));
+    }
+
+    private int DistanceOfUnmatchedMiddle(ReadOnlySpan<char> pattern, ReadOnlySpan<char> candidate)
+    {
+        // Allocate scratch space only when trimming leaves a nontrivial comparison.
+        Span<ulong> masks = stackalloc ulong[256];
+        masks.Clear();
+        ref byte map = ref ArrayHelpers.GetArrayDataReference(_map);
+        for (int i = 0; i < pattern.Length; i++)
+            masks[Unsafe.Add(ref map, (byte)pattern[i])] |= 1UL << i;
+
+        return UnboundedKernel(ref MemoryMarshal.GetReference(masks), ulong.MaxValue >> (64 - pattern.Length), candidate);
     }
 
     /// <summary>
@@ -212,40 +248,54 @@ public sealed class MyersBitParallel64
     {
         int m = pattern.Length;
         int n = candidate.Length;
-
-        // Length difference is a hard lower bound on edit distance.
-        int lenDiff = m > n ? m - n : n - m;
-        if (lenDiff > maxDist) return int.MaxValue;
-
+        if ((m > n ? m - n : n - m) > maxDist) return int.MaxValue;
         if (m == 0) return n;
         if (n == 0) return m;
+        if (maxDist == int.MaxValue && requiredCharMask == 0UL)
+            return UnboundedKernel(ref ArrayHelpers.GetArrayDataReference(pattern.Masks!), pattern.MaskAll, candidate);
 
-        // Optional pre-pass: build the candidate's char mask to prune
-        // candidates that either omit a required symbol or overlap the
-        // pattern's alphabet by too few bits to recover within maxDist.
-        if (requiredCharMask != 0UL || maxDist != int.MaxValue)
-        {
-            ulong candMask = BuildCharMaskCore(candidate);
+        return DistanceAfterMask(in pattern, candidate, BuildCharMaskCore(candidate), maxDist, requiredCharMask);
+    }
 
-            if ((candMask & requiredCharMask) != requiredCharMask)
-                return int.MaxValue;
+    /// <summary>
+    /// Compute bounded distance using a previously computed candidate mask. Pass the value
+    /// returned by this engine's <see cref="BuildCharMask"/> for the entire candidate.
+    /// The optional required mask still specifies the symbols an accepted candidate must contain.
+    /// </summary>
+    public int DistanceWithCandidateMask(in MyersPattern64 pattern, string candidate,
+        ulong candidateCharMask, int maxDist, ulong requiredCharMask = 0UL)
+    {
+        int m = pattern.Length;
+        int n = candidate.Length;
+        if ((m > n ? m - n : n - m) > maxDist) return int.MaxValue;
+        if (m == 0) return n;
+        if (n == 0) return m;
+        if (maxDist == int.MaxValue && requiredCharMask == 0UL)
+            return UnboundedKernel(ref ArrayHelpers.GetArrayDataReference(pattern.Masks!), pattern.MaskAll, candidate);
 
-            int overlap = Bits.PopCount(candMask & pattern.CharMask);
-            if (pattern.UniqueCharCount - overlap > maxDist)
-                return int.MaxValue;
-        }
+        return DistanceAfterMask(in pattern, candidate, candidateCharMask, maxDist, requiredCharMask);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int DistanceAfterMask(in MyersPattern64 pattern, string candidate, ulong candidateCharMask, int maxDist, ulong requiredCharMask)
+    {
+        if ((candidateCharMask & requiredCharMask) != requiredCharMask)
+            return int.MaxValue;
+
+        // Each missing pattern symbol needs a deletion or substitution,
+        // in addition to any insertions needed to reach the candidate length.
+        int overlap = Bits.PopCount(candidateCharMask & pattern.CharMask);
+        int missing = pattern.UniqueCharCount - overlap;
+        if (missing > maxDist - Math.Max(candidate.Length - pattern.Length, 0))
+            return int.MaxValue;
 
         return BoundedKernel(in pattern, candidate, maxDist);
     }
 
     /// <summary>
     /// Compute the exact Levenshtein distance between an already-prepared
-    /// <paramref name="pattern"/> and <paramref name="candidate"/>. Unlike
-    /// the <see cref="Distance(in MyersPattern64, string, int, ulong)"/>
-    /// overload, this path runs the unbounded kernel: no per-iteration
-    /// prune branch and no candidate char-mask prepass, so it is the
-    /// fastest option when callers do not need maxDist or
-    /// required-character filtering.
+    /// <paramref name="pattern"/> and <paramref name="candidate"/> using
+    /// the unbounded kernel.
     /// </summary>
     public int Distance(in MyersPattern64 pattern, string candidate)
     {
@@ -255,7 +305,7 @@ public sealed class MyersBitParallel64
         if (m == 0) return n;
         if (n == 0) return m;
 
-        return UnboundedKernel(in pattern, candidate);
+        return UnboundedKernel(ref ArrayHelpers.GetArrayDataReference(pattern.Masks!), pattern.MaskAll, candidate);
     }
 
     /// <summary>
@@ -417,20 +467,15 @@ public sealed class MyersBitParallel64
         return score <= maxDist ? score : int.MaxValue;
     }
 
-    private int UnboundedKernel(in MyersPattern64 pattern, string candidate)
+    private int UnboundedKernel(ref ulong patternRef, ulong maskAll, ReadOnlySpan<char> candidate)
     {
-        int m = pattern.Length;
         int n = candidate.Length;
 
-        ulong maskAll = pattern.MaskAll;
-        ulong lastBitMask = pattern.LastBitMask;
         ulong VP = maskAll;
         ulong VN = 0UL;
-        int score = m;
 
-        ref ulong patternRef = ref ArrayHelpers.GetArrayDataReference(pattern.Masks!);
         ref byte mapRef = ref ArrayHelpers.GetArrayDataReference(_map);
-        ref char candRef = ref MemoryMarshal.GetReference(candidate.AsSpan());
+        ref char candRef = ref MemoryMarshal.GetReference(candidate);
 
         for (int i = 0; i < n; i++)
         {
@@ -446,22 +491,10 @@ public sealed class MyersBitParallel64
             X = (HP << 1) | 1UL;
             VN = X & D0;
             VP = (HN << 1) | (~(X | D0) & maskAll);
-
-            if ((HP & lastBitMask) != 0)
-            {
-                score++;
-            }
-            else if ((HN & lastBitMask) != 0)
-            {
-                score--;
-            }
-
-            // slightly faster than bounded kernel
-            // because we lose one check every iteration
-            // here
         }
 
-        return score;
+        // The final column starts at n. VP and VN mark its +1 and -1 steps.
+        return n + (Bits.PopCount(VP & maskAll) - Bits.PopCount(VN & maskAll));
     }
 }
 

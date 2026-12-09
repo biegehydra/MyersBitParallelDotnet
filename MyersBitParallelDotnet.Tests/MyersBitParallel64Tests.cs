@@ -10,6 +10,32 @@ public sealed class MyersBitParallel64Tests
 
     [TestMethod]
     [DynamicData(nameof(TestCases.Ascii), typeof(TestCases))]
+    public void SpecializedDistances_MatchExpected(string a, string b, int expected)
+    {
+        Assert.AreEqual(expected, Engine.DistanceWithCommonAffixes(a, b));
+        using var pattern = Engine.Prepare(a);
+        ulong mask = Engine.BuildCharMask(b);
+        foreach (int bound in new[] { -1, 0, expected - 1, expected, int.MaxValue })
+        {
+            foreach (ulong required in new[] { 0UL, pattern.CharMask, mask })
+            {
+                Assert.AreEqual(Engine.Distance(in pattern, b, bound, required),
+                    Engine.DistanceWithCandidateMask(in pattern, b, mask, bound, required));
+            }
+        }
+    }
+
+    [TestMethod]
+    public void TrimmedDistance_UsesMappedSymbolsAndValidatesOriginalPatternLength()
+    {
+        Assert.AreEqual(1, CustomBitParallel.DistanceWithCommonAffixes("A.BXDE-C", "a/bYde c"));
+        var longPattern = new string('A', 65);
+        Assert.ThrowsExactly<ArgumentException>(() => Engine.DistanceWithCommonAffixes(longPattern, longPattern));
+        Assert.AreEqual(137, Engine.DistanceWithCommonAffixes(new string('A', 63), new string('A', 200)));
+    }
+
+    [TestMethod]
+    [DynamicData(nameof(TestCases.Ascii), typeof(TestCases))]
     public void Distance_StringString_Matches_Expected(string a, string b, int expected)
     {
         Assert.AreEqual(expected, Engine.Distance(a, b));
@@ -136,6 +162,41 @@ public sealed class MyersBitParallel64Tests
         Assert.AreEqual(5, Engine.Distance(in pat, ""));
     }
 
+    private static byte MapCharTo6Bit(char c)
+    {
+        if ((uint)(c - 'A') < 26)
+        {
+            c = (char)(c | 0x20);
+        }
+
+        // a–z → 0–25
+        if ((uint)(c - 'a') < 26)
+        {
+            return (byte)(c - 'a');
+        }
+
+        // 0–9 → 26–35
+        if ((uint)(c - '0') < 10)
+        {
+            return (byte)(26 + (c - '0'));
+        }
+
+        return c switch
+        {
+            // This makes things like 12.5, 12/5 have a distance of 0
+            ' ' or '-' or '\'' or '.' or '`' or '/' => 36,
+            _ => 37
+        };
+    }
+    private static readonly MyersBitParallel64 CustomBitParallel = new(MapCharTo6Bit);
+
+    [TestMethod]
+    public void CustomMapperWorks()
+    {
+        Assert.AreEqual(0, CustomBitParallel.Distance("ROAD 7.5", "ROAD 7 5"));
+        Assert.AreEqual(0, CustomBitParallel.Distance("ROAD 7 5", "ROAD 7.5"));
+    }
+
     [TestMethod]
     public void Custom_Mapper_Is_Invoked_Only_Once_Per_Byte_Value()
     {
@@ -181,6 +242,17 @@ public sealed class MyersBitParallel64Tests
         Assert.AreEqual(0, Engine.Distance("HELLO", "HELLO", maxDist: 5));
         Assert.AreEqual(1, Engine.Distance("HELLO", "HALLO", maxDist: 5));
         Assert.AreEqual(2, Engine.Distance("KITTEN", "KITCHEN", maxDist: 5));
+    }
+
+    [TestMethod]
+    [DataRow("AB", "AXXX", 3)]
+    [DataRow("AXXX", "AB", 3)]
+    [DataRow("ABC", "A", 2)]
+    public void MaxDist_Accepts_Exact_Bound_With_Missing_Symbols(string pattern, string candidate, int expected)
+    {
+        using MyersPattern64 pat = Engine.Prepare(pattern);
+        Assert.AreEqual(expected, Engine.Distance(in pat, candidate, expected));
+        Assert.AreEqual(int.MaxValue, Engine.Distance(in pat, candidate, expected - 1));
     }
 
     [TestMethod]
@@ -243,6 +315,7 @@ public sealed class MyersBitParallel64Tests
 
         // Candidate missing 'Q' must short-circuit.
         Assert.AreEqual(int.MaxValue, Engine.Distance(in pat, "UEENS", maxDist: 5, requiredCharMask: required));
+        Assert.AreEqual(int.MaxValue, Engine.Distance(in pat, "UEENS", maxDist: int.MaxValue, requiredCharMask: required));
         // Candidate containing every required symbol passes the filter.
         Assert.AreEqual(0, Engine.Distance(in pat, "QUEEN", maxDist: 5, requiredCharMask: required));
         Assert.AreEqual(1, Engine.Distance(in pat, "QUEENS", maxDist: 5, requiredCharMask: required));

@@ -58,7 +58,7 @@ dotnet add package MyersBitParallel
 Or in a `.csproj`:
 
 ```xml
-<PackageReference Include="MyersBitParallel" Version="0.2.4" />
+<PackageReference Include="MyersBitParallel" Version="0.2.5" />
 ```
 
 ---
@@ -155,6 +155,15 @@ folded to the low 6 bits, so it's a conservative filter (it never wrongly
 rejects a valid match — at worst it lets a false positive through to the
 kernel, which then produces the correct answer). It becomes even more helpful
 if you generate your own engine with at most 64 distinct values.
+
+For repeated bounded searches against a fixed list, store each candidate's
+`engine.BuildCharMask(candidate)` alongside its string. Pass that mask to
+`engine.DistanceWithCandidateMask(in pat, candidate, candidateMask, maxDist, requiredCharMask)`.
+Compute it with the same mapping and recompute it if the candidate or mapping changes.
+
+For a single exact comparison of two spellings that often share a prefix or suffix,
+`engine.DistanceWithCommonAffixes(a, b)` trims equal mapped characters before
+preparing the remaining pattern. The original pattern still has the 64-character limit.
 
 ---
 
